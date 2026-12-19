@@ -39,6 +39,11 @@ def source_sample_sufficient(capacity: dict) -> bool:
     )
 
 
+def top_active_target(ranked: list[dict]) -> dict:
+    return next((target for target in ranked
+                 if Decimal(str(target.get('copy_pct') or 0)) > 0), {})
+
+
 def call(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(args, capture_output=True, text=True, timeout=35)
 
@@ -126,7 +131,7 @@ def main() -> None:
             paper_state = json.load(response)
         ranked = paper_state.get('target_performance', [])
         selected = profile.get('targets', {}).get('wallets', [''])[0].split(':', 1)[0].lower()
-        leader = ranked[0] if ranked else {}
+        leader = top_active_target(ranked)
         report['selected_leader_is_top'] = leader.get('address', '').lower() == selected
         report['leader_current_rating'] = leader.get('rating')
         report['leader_closed_entries'] = leader.get('closed_entries')

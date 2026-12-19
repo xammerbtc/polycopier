@@ -863,6 +863,53 @@ pub struct TargetPerformance {
     pub roi_pct: Option<Decimal>,
 }
 
+fn empty_target_performance(address: String, name: String, copy_pct: Decimal) -> TargetPerformance {
+    TargetPerformance {
+        address,
+        name,
+        copy_pct,
+        rating: 0,
+        copied_entries: 0,
+        closed_entries: 0,
+        recent_signals: 0,
+        recent_skips: 0,
+        open_positions: 0,
+        open_cost: Decimal::ZERO,
+        open_value: Decimal::ZERO,
+        open_pnl: Decimal::ZERO,
+        realized_pnl: Decimal::ZERO,
+        total_pnl: Decimal::ZERO,
+        roi_pct: None,
+    }
+}
+
+fn append_former_sources(
+    rows: &mut Vec<TargetPerformance>,
+    ledger: &crate::copy_ledger::CopyLedger,
+) {
+    let mut known: std::collections::HashSet<String> = rows
+        .iter()
+        .map(|row| row.address.to_ascii_lowercase())
+        .collect();
+    for entry in ledger
+        .entries
+        .iter()
+        .filter(|entry| entry.copied_at >= ledger.performance_since)
+    {
+        let address = entry.source_wallet.to_ascii_lowercase();
+        if known.insert(address.clone()) {
+            rows.push(empty_target_performance(
+                address.clone(),
+                format!(
+                    "Former source {}",
+                    address.chars().take(10).collect::<String>()
+                ),
+                Decimal::ZERO,
+            ));
+        }
+    }
+}
+
 fn remaining_lot_size(entry: &crate::copy_ledger::CopyEntry) -> Decimal {
     // record_source_sale and settle_token already reduce filled_size by the
     // exited shares. realized_shares tracks history, not additional inventory.
@@ -1024,26 +1071,13 @@ async fn get_state(State(api_state): State<ApiState>) -> Json<StateResponse> {
                 .iter()
                 .filter_map(|entry| crate::config::parse_target_wallet(entry))
                 .filter(|(_, scalar, _)| *scalar > Decimal::ZERO)
-                .map(|(address, scalar, name)| TargetPerformance {
-                    address,
-                    name,
-                    copy_pct: scalar * Decimal::from(100),
-                    rating: 0,
-                    copied_entries: 0,
-                    closed_entries: 0,
-                    recent_signals: 0,
-                    recent_skips: 0,
-                    open_positions: 0,
-                    open_cost: Decimal::ZERO,
-                    open_value: Decimal::ZERO,
-                    open_pnl: Decimal::ZERO,
-                    realized_pnl: Decimal::ZERO,
-                    total_pnl: Decimal::ZERO,
-                    roi_pct: None,
+                .map(|(address, scalar, name)| {
+                    empty_target_performance(address, name, scalar * Decimal::from(100))
                 })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    append_former_sources(&mut target_performance, &ledger);
     let performance_index: HashMap<_, _> = target_performance
         .iter()
         .enumerate()
@@ -1126,9 +1160,9 @@ async fn get_state(State(api_state): State<ApiState>) -> Json<StateResponse> {
         }
     }
     target_performance.sort_by(|left, right| {
-        right
-            .rating
-            .cmp(&left.rating)
+        (right.copy_pct > Decimal::ZERO)
+            .cmp(&(left.copy_pct > Decimal::ZERO))
+            .then_with(|| right.rating.cmp(&left.rating))
             .then_with(|| right.roi_pct.cmp(&left.roi_pct))
             .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
     });
@@ -1451,7 +1485,10 @@ pub fn create_router_with_client(
 
 #[cfg(test)]
 mod performance_tests {
-    use super::{record_position_source_allocation, remaining_lot_size, SourceAllocations};
+    use super::{
+        append_former_sources, record_position_source_allocation, remaining_lot_size,
+        SourceAllocations,
+    };
     use crate::copy_ledger::CopyLedger;
     use crate::models::Position;
     use rust_decimal_macros::dec;
@@ -1501,5 +1538,19 @@ mod performance_tests {
             allocations["token"]["former-source"],
             (dec!(6), dec!(3), dec!(0.6))
         );
+    }
+
+    #[test]
+    fn former_source_keeps_performance_row_after_config_removal() {
+        let mut ledger = CopyLedger::default();
+        ledger
+            .record_filled_copy("token".into(), "former-source".into(), dec!(5), dec!(0.5))
+            .unwrap();
+        let mut rows = Vec::new();
+        append_former_sources(&mut rows, &ledger);
+        append_former_sources(&mut rows, &ledger);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].address, "former-source");
+        assert_eq!(rows[0].copy_pct, dec!(0));
     }
 }

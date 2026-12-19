@@ -43,6 +43,13 @@ class PreflightStatusTests(unittest.TestCase):
         sample['known_source_peak_with_reserve_fits_bank'] = False
         self.assertFalse(gate.source_sample_sufficient(sample))
 
+    def test_top_leader_ignores_former_sources(self):
+        ranked = [
+            {'address': 'former', 'copy_pct': '0', 'rating': 5},
+            {'address': 'active', 'copy_pct': '100', 'rating': 4},
+        ]
+        self.assertEqual(gate.top_active_target(ranked)['address'], 'active')
+
 
 if __name__ == '__main__':
     unittest.main()
